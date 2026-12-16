@@ -1,9 +1,4 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#define HASHLOG 14
-#define LOCKER_COUNT 65536
-typedef unsigned short htsize;
+#include "hashtable.h"
 
 /* 字符串哈希（DJB2） */
 htsize hash_string(const char *str)
@@ -16,20 +11,6 @@ htsize hash_string(const char *str)
     }
     return hash;
 }
-typedef struct order order;
-struct order
-{
-    char title[30];
-    int num;
-    int deadline;
-    int alive;
-};
-typedef struct HashTable
-{
-    order pool[1 << (HASHLOG + 2)];
-    unsigned size;
-    int used[1 << HASHLOG];
-} HashTable;
 /* 工具函数将 "HH:MM" 转为分钟数，非法返回 -1 */
 int ht_time_to_minutes(const char *time_str)
 {
@@ -56,7 +37,10 @@ int ht_str_to_num(char *str)
         return -1;
     }
     int num = 0;
-    sscanf(str, "%d", &num);
+    if (sscanf(str, "%d", &num) != 1)
+    {
+        return -1;
+    }
     if (num < 0 || num >= LOCKER_COUNT)
     {
         return -1;
@@ -65,8 +49,8 @@ int ht_str_to_num(char *str)
 }
 HashTable *hashtable_create_from_file(const char *filename)
 {
-    HashTable *ht = (HashTable *)malloc(sizeof(HashTable));
-    memset(ht, 0, sizeof(HashTable));
+    HashTable *ht = (HashTable *)calloc(1, sizeof(HashTable)); // 查到说calloc会自动初始化为0
+    // memset(ht, 0, sizeof(HashTable));
     if (ht == NULL)
     {
         return NULL;
@@ -80,27 +64,37 @@ HashTable *hashtable_create_from_file(const char *filename)
     char line[100];
     while (fgets(line, sizeof(line), file) != NULL)
     {
+        line[strcspn(line, "\r\n")] = '\0'; // 去掉换行符，同时兼容CRLF和LF
         char *p = line;
         if (p[0] == '\n' || p[0] == '\0')
         {
             continue;
         }
-        if (ht->size >= (1 << (HASHLOG + 2)) - 1)
+        if (ht->size >= (1 << (HASHLOG)) - 1)
         {
             printf("柜已满！\n");
             break;
         }
-        char *title = strtok(p, ",");
-        title[29] = 0;
+        char *title = strtok(p, ","); // 本质返回p某处的指针
         char *time = strtok(NULL, ",");
+        /*
+        //已弃用
         char *num_str = strtok(NULL, "\n");
         num_str = strtok(num_str, "\r"); // 兼容win换行crlf
+        */
+        char *num_str = strtok(NULL, "");
         int n = ht_str_to_num(num_str);
         if (title == NULL || time == NULL || n == -1)
         {
             continue;
         }
+        // 随后的strncpy已保证字符串有结束符，手动修改反而可能越界
+        // title[29] = 0;
         int deadline = ht_time_to_minutes(time);
+        if (deadline == -1)
+        {
+            continue;
+        }
         { // mod
             htsize start = hash_string(title);
             htsize temphash = start;
@@ -141,16 +135,19 @@ order *hashtable_find(HashTable *ht, const char *title)
     {
         return NULL;
     }
-    htsize idx = hash_string(title);
-
-    while (ht->pool[idx].alive != 0)
+    htsize idx = hash_string(title), start = idx;
+    do
     {
-        if (strcmp(ht->pool[idx].title, title) == 0)
+        if (ht->pool[idx].alive != 0)
+        {
+            break;
+        }
+        if (ht->pool[idx].alive == 1 && strcmp(ht->pool[idx].title, title) == 0)
         {
             return &ht->pool[idx];
         }
         idx++;
-    }
+    } while (idx != start);
     return NULL;
 }
 
@@ -171,19 +168,23 @@ int hashtable_pick(HashTable *ht, const char *title)
         return -1;
     }
 
-    htsize idx = hash_string(title);
+    htsize idx = hash_string(title), start = idx;
 
-    while (ht->pool[idx].alive != 0)
+    do
     {
-        if (strcmp(ht->pool[idx].title, title) == 0)
+        if (ht->pool[idx].alive == 0)
         {
-            ht->pool[idx].alive = 0;
+            break;
+        }
+        if (ht->pool[idx].alive == 1 && strcmp(ht->pool[idx].title, title) == 0)
+        {
+            ht->pool[idx].alive = 2;
             ht->used[ht->pool[idx].num] = 0; /* 释放柜子 */
             ht->size--;
             return ht->pool[idx].deadline;
         }
         idx++;
-    }
+    } while (idx != start);
     return -1;
 }
 
@@ -196,7 +197,7 @@ int hashtable_order(HashTable *ht, const char *title, int ddl)
     if (ht->size >= LOCKER_COUNT - 1)
         return -1;
     int free_box = -1;
-    for (htsize i = ht->size; i != ht->size - 1; i++)
+    for (int i = 0; i < LOCKER_COUNT; i++)
     {
         if (ht->used[i] == 0)
         {
@@ -214,7 +215,7 @@ int hashtable_order(HashTable *ht, const char *title, int ddl)
 
         do
         {
-            if (ht->pool[temphash].alive == 0)
+            if (ht->pool[temphash].alive == 0 || ht->pool[temphash].alive == 2)
             {
                 order *node = &ht->pool[temphash];
                 ht->size++;

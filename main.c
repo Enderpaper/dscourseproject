@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
-#include "1.h"
+#include "hashtable.h"
 char input[100];
 int listnum;
 struct order2
@@ -443,7 +443,7 @@ l0:
         res = hashtable_order(ht, temp.title, temp.deadline);
         if (res == -1)
         {
-            printf("空闲柜子\n");
+            printf("无空闲柜子\n");
             goto l0;
         }
         else if (res == -2)
@@ -460,6 +460,10 @@ l0:
         }
 
     case 6:
+        hashtable_free(ht);
         return 0;
+    default:
+        printf("输入错误\n");
+        goto l0;
     }
 }
